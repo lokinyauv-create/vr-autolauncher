@@ -70,7 +70,7 @@ CATALOG = [
                           "свою (наприклад, вимкнути мікрофон чи звук у самому Discord). Свої кольори меню."},
         "links": [
             {"en": "Own watch buttons", "uk": "Свої кнопки годинника",
-             "url": "https://github.com/lokinyauv-create/wayvr/tree/lokinya-build/contrib/watch-buttons"},
+             "url": "https://github.com/lokinyauv-create/wayvr/tree/lokinya-build/watch-buttons"},
         ],
         "based_on": "WayVR · wayvr-org",
     },
