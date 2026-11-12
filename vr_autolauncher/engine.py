@@ -27,6 +27,17 @@ FORCE_KILL_DELAY = 3    # seconds a force-closed app gets to obey SIGTERM before
 MONADO_PROCESS = "monado-service"  # Monado runtime (OpenXR), used instead of SteamVR
 
 
+def detect_runtime(names):
+    """Which VR runtime runs ("steamvr", "monado" or None) and the process names to match
+    against. Monado stands in for SteamVR: its service is both the server and the compositor,
+    so "vrserver"/"vrcompositor" conditions count as met while it runs."""
+    if MONADO_PROCESS in names and "vrserver" not in names:
+        return "monado", names | {"vrserver", "vrcompositor"}
+    if "vrserver" in names:
+        return "steamvr", names
+    return None, names
+
+
 def _matches(proc, patterns):
     return any(p in proc.names or p in proc.path for p in patterns)
 
@@ -334,14 +345,7 @@ class Engine:
 
             self._procs = osdeps.list_processes()
             self._names_up = set().union(*(p.names for p in self._procs)) if self._procs else set()
-            # Monado stands in for SteamVR: its service is both the server and the compositor.
-            if MONADO_PROCESS in self._names_up and "vrserver" not in self._names_up:
-                self.runtime = "monado"
-                self._names_up |= {"vrserver", "vrcompositor"}
-            elif "vrserver" in self._names_up:
-                self.runtime = "steamvr"
-            else:
-                self.runtime = None
+            self.runtime, self._names_up = detect_runtime(self._names_up)
 
             self._update_session()
             self._check_compositor_restart()

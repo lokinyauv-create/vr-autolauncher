@@ -7,7 +7,7 @@ import signal
 import sys
 import threading
 
-from vr_autolauncher import APP_NAME, __version__, config, osdeps
+from vr_autolauncher import APP_NAME, __version__, config, engine, osdeps
 from vr_autolauncher.engine import Engine
 from vr_autolauncher.i18n import t
 
@@ -29,11 +29,13 @@ def print_status(config_path):
     cfg = config.load(config_path)
     procs = osdeps.list_processes()
     names = set().union(*(p.names for p in procs)) if procs else set()
+    runtime, names = engine.detect_runtime(names)
 
     def mark(ok):
         return "✓" if ok else "·"
 
     print("%s %s\nconfig: %s\nlog:    %s\n" % (APP_NAME, __version__, config_path, LOG_FILE))
+    print("VR runtime: %s" % {"steamvr": "SteamVR", "monado": "Monado"}.get(runtime, "-"))
     session = cfg["session"]["processes"]
     print("session %s: %s" % (mark(all(p in names for p in session)), ", ".join(session)))
     for app in cfg["apps"]:
@@ -44,6 +46,9 @@ def print_status(config_path):
         found = osdeps.is_url(cmd) or osdeps.expand_command(cmd) is not None
         print("\n[%s] %s" % ("on " if app["enabled"] else "off", app["name"]))
         print("  when:    %s (delay %ss)" % (when, app["delay"]))
+        if app["runtime"] != "any":
+            print("  only:    %s%s" % (app["runtime"], "" if app["runtime"] == runtime or not runtime
+                                       else "   <-- skipped now"))
         print("  command: %s%s" % (cmd, "" if found else "   <-- NOT FOUND"))
         print("  running: %s" % ("yes" if running else "no"))
 
