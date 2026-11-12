@@ -13,7 +13,7 @@ import stat
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFileIconProvider, QFormLayout, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSpinBox, QSplitter,
@@ -33,6 +33,17 @@ ICON_STYLE = {
 PHASE_MARK = {PENDING: "⏳ ", DONE: "✓ "}
 PRESETS = [("steamvr", "trig_steamvr"), ("vrchat", "trig_vrchat"),
            ("steamvr+vrchat", "trig_both"), ("custom", "trig_custom")]
+RT_COLORS = {"steamvr": "#3d8bfd", "monado": "#9b59b6"}
+
+
+def _preset_text(key, runtime):
+    """Trigger preset label; "SteamVR" reads as the runtime being looked at (under Monado,
+    the "vrserver" condition is met by monado-service)."""
+    return t(key, rt=config.RUNTIME_LABELS.get(runtime, "SteamVR"))
+
+
+def _shows_in(app, runtime):
+    return app.get("runtime", "any") in ("any", runtime)
 
 _icon_cache = {}
 
@@ -267,8 +278,13 @@ class SettingsWindow(QWidget):
         self._dirty = False
         self._index = -1
         self._file_mtime = 0.0
-        self._states = {}  # engine.app_states() by name: running / phase for each row
+        self._states = {}  # engine.app_states() by key: running / phase for each row
         self.data = {}
+        # Which VR's programs the list shows ("steamvr"/"monado"). Follows the runtime that
+        # starts; the switch at the top lets her look at the other one.
+        self._view = engine.shown_runtime()
+        self._last_runtime = engine.runtime
+        self._rows = []  # list row -> index into self.data["apps"]
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_apps_tab(), t("tab_apps"))
@@ -285,6 +301,7 @@ class SettingsWindow(QWidget):
         layout.addWidget(self.tabs, 1)
         layout.addWidget(_row(self.status_label, None, self.toast, self.save_button))
 
+        self.rt_buttons[self._view].setChecked(True)
         self.load()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -331,17 +348,18 @@ class SettingsWindow(QWidget):
         return True
 
     def _dedupe_names(self):
+        # The same name may be used once per runtime (SteamVR copy + Monado copy).
         seen, renamed = set(), []
         for app in self.data["apps"]:
             name = app.get("name", "").strip() or t("new_app")
             base, n = name, 2
-            while name in seen:
+            while config.app_key(dict(app, name=name)) in seen:
                 name = "%s (%d)" % (base, n)
                 n += 1
             if name != app.get("name"):
                 renamed.append(name)
             app["name"] = name
-            seen.add(name)
+            seen.add(config.app_key(app))
         return renamed
 
     def _mtime(self):
@@ -405,7 +423,59 @@ class SettingsWindow(QWidget):
         splitter.addWidget(self.form_stack)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([300, 660])
-        return splitter
+        page = _column(self._build_runtime_bar(), splitter)
+        page.layout().setStretch(1, 1)
+        page.layout().setSpacing(8)
+        return page
+
+    def _build_runtime_bar(self):
+        """[SteamVR | Monado]   ● Monado is running now"""
+        self.rt_group = QButtonGroup(self)
+        self.rt_group.setExclusive(True)
+        self.rt_buttons = {}
+        for runtime in config.RUNTIMES:
+            button = QPushButton(config.RUNTIME_LABELS[runtime])
+            button.setCheckable(True)
+            button.setMinimumWidth(120)
+            button.setToolTip(t("rt_tip"))
+            button.setStyleSheet(
+                "QPushButton { padding: 6px 16px; font-weight: bold; }"
+                "QPushButton:checked { background: %s; color: white; border-radius: 4px; }"
+                % RT_COLORS[runtime])
+            button.clicked.connect(lambda _=False, r=runtime: self._set_view(r))
+            self.rt_group.addButton(button)
+            self.rt_buttons[runtime] = button
+        self.rt_status = QLabel("")
+        label = QLabel("<b>%s</b>" % t("rt_label"))
+        return _row(label, self.rt_buttons["steamvr"], self.rt_buttons["monado"], self.rt_status, None)
+
+    def _set_view(self, runtime):
+        if runtime not in config.RUNTIMES:
+            return
+        self._view = runtime
+        self.rt_buttons[runtime].setChecked(True)
+        self._relabel_presets()
+        select = self._index if self.app is not None and _shows_in(self.app, runtime) else 0
+        self._rebuild_list(select=select)
+        self._update_runtime_status()
+
+    def _relabel_presets(self):
+        for i, (_preset, key) in enumerate(PRESETS):
+            self.f_trigger.setItemText(i, _preset_text(key, self._view))
+
+    def _update_runtime_status(self):
+        running = self.engine.runtime
+        shown = running or self.engine.shown_runtime()
+        label = config.RUNTIME_LABELS.get(shown, shown)
+        if running:
+            text = "<span style='color: #27ae60;'>%s</span>" % html.escape(t("rt_running", rt=label))
+        else:
+            text = html.escape(t("rt_ready", rt=label))
+        if self._view != shown:
+            text += "   <span style='color: #f39c12;'>· %s</span>" % html.escape(
+                t("rt_viewing_other", rt=config.RUNTIME_LABELS[self._view]))
+        if text != self.rt_status.text():
+            self.rt_status.setText(text)
 
     def _build_form(self):
         form = QFormLayout()
@@ -418,9 +488,19 @@ class SettingsWindow(QWidget):
         self.f_enabled.toggled.connect(lambda _: self._on_field("enabled"))
         form.addRow(t("f_name"), _row((self.f_name, 1), self.f_enabled))
 
+        self.f_runtime = QComboBox()
+        for runtime, key in (("steamvr", "rt_only_steamvr"), ("monado", "rt_only_monado"),
+                             ("any", "rt_both")):
+            self.f_runtime.addItem(t(key), runtime)
+        self.f_runtime.activated.connect(lambda _: self._on_runtime_changed())
+        self.split_button = QPushButton(t("rt_split"))
+        self.split_button.setToolTip(t("rt_split_tip"))
+        self.split_button.clicked.connect(self._split_runtime)
+        form.addRow(t("f_runtime"), _row((self.f_runtime, 1), self.split_button))
+
         self.f_trigger = QComboBox()
         for preset, key in PRESETS:
-            self.f_trigger.addItem(t(key), preset)
+            self.f_trigger.addItem(_preset_text(key, self._view), preset)
         self.f_trigger.activated.connect(self._on_trigger_preset)
         form.addRow(t("f_trigger"), self.f_trigger)
 
@@ -491,9 +571,13 @@ class SettingsWindow(QWidget):
         return page
 
     def _rebuild_list(self, select=0):
+        """Show the programs of the selected runtime; `select` is an index into data["apps"]
+        (the nearest shown one is selected if that one is not shown)."""
+        apps = self.data["apps"]
+        self._rows = [i for i, a in enumerate(apps) if _shows_in(a, self._view)]
         self._loading = True
         self.list.clear()
-        for app in self.data["apps"]:
+        for _i in self._rows:
             item = QListWidgetItem("")
             row = AppRow()
             row.check.toggled.connect(lambda on, it=item: self._on_row_enabled(it, on))
@@ -503,30 +587,36 @@ class SettingsWindow(QWidget):
             self.list.setItemWidget(item, row)
             item.setSizeHint(row.sizeHint())
         self._loading = False
-        for i in range(len(self.data["apps"])):
+        for i in self._rows:
             self._refresh_row(i)
         if self.list.count():
-            self.list.setCurrentRow(max(0, min(select, self.list.count() - 1)))
+            later = [r for r, i in enumerate(self._rows) if i >= select]
+            row = later[0] if later else self.list.count() - 1
+            self.list.setCurrentRow(row)
+            self._on_row_changed(row)  # same row number may now be another program
         else:
             self._index = -1
             self._update_form_visibility()
 
     def _refresh_row(self, i, states=None):
-        if i >= self.list.count():
+        """`i` indexes data["apps"]; programs of the other runtime have no row."""
+        if i not in self._rows:
             return
         states = self._states if states is None else states
         app = self.data["apps"][i]
-        row = self.list.itemWidget(self.list.item(i))
-        state = states.get(app.get("name"))
+        row = self.list.itemWidget(self.list.item(self._rows.index(i)))
+        state = states.get(config.app_key(app))
         mark = PHASE_MARK.get(state["phase"], "") if state else ""
         preset = _preset_for(app.get("when", []))
         if preset == "custom":
             joiner = " + " if app.get("trigger", "all") == "all" else " / "
             trigger = joiner.join(app.get("when", [])) or "—"
         else:
-            trigger = t(dict(PRESETS)[preset])
-        row.set_text(mark, app.get("name") or t("new_app"),
-                     "%s · %s" % (trigger, t("summary_delay", n=int(float(app.get("delay", 0))))))
+            trigger = _preset_text(dict(PRESETS)[preset], self._view)
+        detail = "%s · %s" % (trigger, t("summary_delay", n=int(float(app.get("delay", 0)))))
+        if app.get("runtime", "any") == "any":
+            detail += " · " + t("rt_badge_both")
+        row.set_text(mark, app.get("name") or t("new_app"), detail)
         row.check.blockSignals(True)
         row.check.setChecked(bool(app.get("enabled", True)))
         row.check.blockSignals(False)
@@ -541,13 +631,16 @@ class SettingsWindow(QWidget):
             self.custom_label.setVisible(custom)
 
     def _on_row_changed(self, row):
-        self._index = row
+        self._index = self._rows[row] if 0 <= row < len(self._rows) else -1
         self._fill_form()
+
+    def _data_index(self, item):
+        return self._rows[self.list.row(item)]
 
     def _on_row_enabled(self, item, enabled):
         if self._loading:
             return
-        i = self.list.row(item)
+        i = self._data_index(item)
         self.data["apps"][i]["enabled"] = enabled
         if i == self._index:
             self._loading = True
@@ -557,8 +650,9 @@ class SettingsWindow(QWidget):
 
     def _on_row_button(self, item):
         """✕ / ▶ on a row: force-close the program, or start it."""
-        name = self.data["apps"][self.list.row(item)].get("name", "")
-        result = self.engine.toggle_running(name)
+        app = self.data["apps"][self._data_index(item)]
+        name = app.get("name", "")
+        result = self.engine.toggle_running(config.app_key(app))
         if result is None:
             self._show_toast(t("tip_save_first"), bad=True)
         elif result == "closed":
@@ -569,8 +663,9 @@ class SettingsWindow(QWidget):
 
     def _on_row_restart(self, item):
         """⟳ on a row: close the program and start it again."""
-        name = self.data["apps"][self.list.row(item)].get("name", "")
-        if self.engine.restart(name):
+        app = self.data["apps"][self._data_index(item)]
+        name = app.get("name", "")
+        if self.engine.restart(config.app_key(app)):
             self._show_toast(t("app_restarting", app=name))
         else:
             self._show_toast(t("tip_save_first"), bad=True)
@@ -584,6 +679,8 @@ class SettingsWindow(QWidget):
         self._loading = True
         self.f_name.setText(app.get("name", ""))
         self.f_enabled.setChecked(bool(app.get("enabled", True)))
+        self.f_runtime.setCurrentIndex(max(0, self.f_runtime.findData(app.get("runtime", "any"))))
+        self.split_button.setVisible(app.get("runtime", "any") == "any")
         self.f_trigger.setCurrentIndex(self.f_trigger.findData(_preset_for(app.get("when", []))))
         self.f_processes.setText(", ".join(app.get("when", [])))
         (self.f_mode_any if app.get("trigger") == "any" else self.f_mode_all).setChecked(True)
@@ -628,6 +725,34 @@ class SettingsWindow(QWidget):
             app["close_delay"] = self.f_close_delay.value()
         self._refresh_row(self._index)
         self._set_dirty()
+
+    def _on_runtime_changed(self):
+        app = self.app
+        if self._loading or app is None:
+            return
+        app["runtime"] = self.f_runtime.currentData()
+        self.split_button.setVisible(app["runtime"] == "any")
+        self._set_dirty()
+        if _shows_in(app, self._view):
+            self._refresh_row(self._index)
+        else:  # it now belongs to the other runtime: it leaves this list
+            self._show_toast(t("rt_moved", app=app.get("name", ""),
+                               rt=config.RUNTIME_LABELS[app["runtime"]]))
+            self._rebuild_list(select=self._index)
+
+    def _split_runtime(self):
+        """A program shared by both runtimes becomes two: one per runtime, same settings to
+        start with, then each changed on its own."""
+        app = self.app
+        if app is None or app.get("runtime", "any") != "any":
+            return
+        other = "monado" if self._view == "steamvr" else "steamvr"
+        clone = copy.deepcopy(app)
+        app["runtime"], clone["runtime"] = self._view, other
+        self.data["apps"].insert(self._index + 1, clone)
+        self._rebuild_list(select=self._index)
+        self._set_dirty()
+        self._show_toast(t("rt_split_done", app=app.get("name", "")))
 
     def _on_close_toggled(self, _checked):
         self._update_close_delay_enabled()
@@ -696,6 +821,7 @@ class SettingsWindow(QWidget):
     def _new_app(self, **fields):
         app = copy.deepcopy(config.APP_DEFAULTS)
         app["name"] = t("new_app")
+        app["runtime"] = self._view
         app.update(fields)
         self.data["apps"].append(app)
         self._rebuild_list(select=len(self.data["apps"]) - 1)
@@ -813,9 +939,13 @@ class SettingsWindow(QWidget):
             self._set_dirty()
 
     def _move(self, delta):
-        i, j = self._index, self._index + delta
+        """Up/down among the programs shown (the other runtime's ones stay where they are)."""
+        if self.app is None or self._index not in self._rows:
+            return
+        pos = self._rows.index(self._index) + delta
         apps = self.data["apps"]
-        if self.app is not None and 0 <= j < len(apps):
+        if 0 <= pos < len(self._rows):
+            i, j = self._index, self._rows[pos]
             apps[i], apps[j] = apps[j], apps[i]
             self._rebuild_list(select=j)
             self._set_dirty()
@@ -948,11 +1078,18 @@ class SettingsWindow(QWidget):
         names, _session_up = self.engine.snapshot()
         parts = ["%s %s %s" % ("●" if proc in names else "○", label,
                                t("st_running") if proc in names else t("st_not_running"))
-                 for label, proc in (("SteamVR", "vrserver"), ("VRChat", "vrchat"))]
+                 for label, proc in (("VRChat", "vrchat"),)]
         self.status_label.setText("    ".join(parts) + "    —    " + self.engine.status()[1])
 
-        self._states = {s["name"]: s for s in self.engine.app_states()}
-        for i in range(len(self.data.get("apps", []))):
+        self._states = {s["key"]: s for s in self.engine.app_states()}
+        # Follow the runtime that starts (SteamVR or Monado), once per start.
+        runtime = self.engine.runtime
+        if runtime != self._last_runtime:
+            self._last_runtime = runtime
+            if runtime and runtime != self._view:
+                self._set_view(runtime)
+        self._update_runtime_status()
+        for i in self._rows:
             self._refresh_row(i)
         if self.app is not None:
             self._update_running_status()
@@ -1174,17 +1311,19 @@ class QtUI:
         self.menu.addAction(self.pause_action)
         self.menu.addSeparator()
 
-        apps = self.engine.app_states()
-        self._apps_shown = apps
-        header = self.menu.addAction(t("menu_apps"))
+        # Only the programs of the VR that runs (or would start): SteamVR or Monado.
+        runtime = self.engine.shown_runtime()
+        apps = self._menu_apps()
+        self._apps_shown = (runtime, apps)
+        header = self.menu.addAction("%s — %s" % (t("menu_apps"), config.RUNTIME_LABELS[runtime]))
         header.setEnabled(False)
         self.app_actions = {}
         for app in apps:
             action = QAction(PHASE_MARK.get(app["phase"], "") + app["name"], self.menu,
                              checkable=True, checked=app["enabled"])
-            action.toggled.connect(lambda on, n=app["name"]: self.engine.set_enabled(n, on))
+            action.toggled.connect(lambda on, k=app["key"]: self.engine.set_enabled(k, on))
             self.menu.addAction(action)
-            self.app_actions[app["name"]] = action
+            self.app_actions[app["key"]] = action
         if apps:
             # Plain actions only: on GNOME the tray menu goes through dbusmenu, which
             # can't show buttons inside a row.
@@ -1194,16 +1333,20 @@ class QtUI:
             for app in apps:
                 key = "menu_close_app" if app["running"] else "menu_start_app"
                 self.menu.addAction(QAction(t(key, app=app["name"]), self.menu,
-                                            triggered=lambda _=False, n=app["name"]:
-                                            self.engine.toggle_running(n)))
+                                            triggered=lambda _=False, k=app["key"]:
+                                            self.engine.toggle_running(k)))
                 if app["running"]:
                     self.menu.addAction(QAction(t("menu_restart_app", app=app["name"]), self.menu,
-                                                triggered=lambda _=False, n=app["name"]:
-                                                self.engine.restart(n)))
+                                                triggered=lambda _=False, k=app["key"]:
+                                                self.engine.restart(k)))
         self.menu.addSeparator()
         self.menu.addAction(QAction(t("menu_open_log"), self.menu,
                                     triggered=lambda: osdeps.open_path(self.log_file)))
         self.menu.addAction(QAction(t("menu_quit"), self.menu, triggered=self.quit))
+
+    def _menu_apps(self):
+        runtime = self.engine.shown_runtime()
+        return [a for a in self.engine.app_states() if a["runtime"] in ("any", runtime)]
 
     def _on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -1239,8 +1382,7 @@ class QtUI:
             self.tray.setIcon(state_icon(state))
             self.tray.setToolTip("%s\n%s" % (APP_NAME, text))
             self.status_action.setText(text)
-        apps = self.engine.app_states()
-        if apps != self._apps_shown:
+        if (self.engine.shown_runtime(), self._menu_apps()) != self._apps_shown:
             self._build_menu()
             self.status_action.setText(self._shown[1] if self._shown else "")
         if self.pause_action.isChecked() != self.engine.paused:

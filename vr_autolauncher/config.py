@@ -185,11 +185,23 @@ def load_raw(path=CONFIG_FILE):
         return json.load(f)
 
 
-def set_app_enabled(name, enabled, path=CONFIG_FILE):
+RUNTIMES = ("steamvr", "monado")
+RUNTIME_LABELS = {"steamvr": "SteamVR", "monado": "Monado"}
+
+
+def app_key(app):
+    """Identity of an app entry. The same program may have one entry per VR runtime (each
+    with its own settings), so a runtime-specific entry is "name@runtime"; an entry shared
+    by both runtimes is just its name (as in older configs)."""
+    runtime = app.get("runtime", "any")
+    return app.get("name", "") if runtime not in RUNTIMES else "%s@%s" % (app.get("name", ""), runtime)
+
+
+def set_app_enabled(key, enabled, path=CONFIG_FILE):
     """Flip one app's "enabled" flag in the file, keeping everything else as written."""
     raw = load_raw(path)
     for app in raw.get("apps", []):
-        if app.get("name") == name:
+        if app_key(app) == key:
             app["enabled"] = enabled
     save(raw, path)
 

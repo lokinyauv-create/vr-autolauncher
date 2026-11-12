@@ -38,6 +38,28 @@ def detect_runtime(names):
     return None, names
 
 
+def configured_runtime():
+    """The runtime VR would start with right now, read from the OpenVR/OpenXR registrations
+    (what `vr-mode` switches): OpenVR pointed at xrizer/OpenComposite or OpenXR pointed at
+    Monado means Monado, anything else SteamVR. Used only to pick what to show while no VR
+    runs; a running runtime always wins (detect_runtime)."""
+    home = os.path.expanduser("~")
+    try:
+        with open(os.path.join(home, ".config/openvr/openvrpaths.vrpath"), encoding="utf-8") as f:
+            text = f.read().lower()
+        if "xrizer" in text or "opencomposite" in text:
+            return "monado"
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(home, ".config/openxr/1/active_runtime.json"), encoding="utf-8") as f:
+            if "monado" in f.read().lower():
+                return "monado"
+    except OSError:
+        pass
+    return "steamvr"
+
+
 def _matches(proc, patterns):
     return any(p in proc.names or p in proc.path for p in patterns)
 
@@ -106,7 +128,7 @@ class Engine:
             if self.cfg["paused"]:
                 return (ST_ACTIVE if self.session_up else ST_WAITING), t("paused")
             if self.session_up:
-                return ST_ACTIVE, t("active")
+                return ST_ACTIVE, t("active", rt=config.RUNTIME_LABELS.get(self.runtime, "VR"))
             if now < self._closed_until:
                 return ST_CLOSED, t("closed")
             return ST_WAITING, t("waiting")
@@ -114,16 +136,19 @@ class Engine:
     def app_list(self):
         """[(name, enabled, phase)] in config order."""
         with self._lock:
-            return [(a["name"], a["enabled"], self.apps.get(a["name"], AppState()).phase)
+            return [(a["name"], a["enabled"], self.apps.get(config.app_key(a), AppState()).phase)
                     for a in self.cfg["apps"]]
 
     def app_states(self):
-        """[{name, enabled, phase, running}] in config order, for the tray and the window."""
+        """[{key, name, runtime, enabled, phase, running}] in config order, for the tray and
+        the window. `key` (config.app_key) is what the other calls take."""
         with self._lock:
             out = []
             for a in self.cfg["apps"]:
-                st = self.apps.get(a["name"]) or AppState()
-                out.append({"name": a["name"], "enabled": a["enabled"], "phase": st.phase,
+                key = config.app_key(a)
+                st = self.apps.get(key) or AppState()
+                out.append({"key": key, "name": a["name"], "runtime": a["runtime"],
+                            "enabled": a["enabled"], "phase": st.phase,
                             "running": self._is_running(a, st)})
             return out
 
@@ -150,22 +175,26 @@ class Engine:
             log.info("Auto-launch %s", "paused" if paused else "resumed")
         self._emit()
 
-    def set_enabled(self, name, enabled):
+    def shown_runtime(self):
+        """The runtime that runs now, else the one VR would start with."""
+        return self.runtime or configured_runtime()
+
+    def set_enabled(self, key, enabled):
         with self._lock:
             try:
-                config.set_app_enabled(name, enabled, self.config_path)
+                config.set_app_enabled(key, enabled, self.config_path)
             except (OSError, ValueError) as e:
                 log.error("Could not save config: %s", e)
             self._reload(force=True)
         self._emit()
 
-    def launch_now(self, name):
+    def launch_now(self, key):
         """Start an app right now. "launched"/"skipped"/"missing"/"failed", None if unknown."""
         with self._lock:
-            app = self._app(name)
+            app = self._app(key)
             if app is None:
                 return None
-            st = self.apps.setdefault(name, AppState())
+            st = self.apps.setdefault(config.app_key(app), AppState())
             st.suppressed = False
             self._procs = osdeps.list_processes()
             result = self._launch(app, st, manual=True)
@@ -193,7 +222,7 @@ class Engine:
                 pids.add(proc.pid)
         return pids
 
-    def force_close(self, name):
+    def force_close(self, key):
         """Kill an app now and keep it down until the VR session ends or it is started again.
 
         SIGTERM at once, SIGKILL for whatever is still alive FORCE_KILL_DELAY seconds later
@@ -201,10 +230,11 @@ class Engine:
         Returns the number of processes signalled (0: nothing to close).
         """
         with self._lock:
-            app = self._app(name)
+            app = self._app(key)
             if app is None:
                 return 0
-            st = self.apps.setdefault(name, AppState())
+            key, name = config.app_key(app), app["name"]
+            st = self.apps.setdefault(key, AppState())
             self._procs = osdeps.list_processes()
             pids = self._terminate_now(app, st)
             st.suppressed, st.phase, st.launched, st.popen, st.restarts = True, DONE, False, None, 0
@@ -222,32 +252,34 @@ class Engine:
         self._emit()
         return len(pids)
 
-    def toggle_running(self, name):
+    def toggle_running(self, key):
         """The ✕ / ▶ button: force-close a running app, start a stopped one.
 
         "closed", or launch_now()'s result; None if the app is not in the saved config.
         """
         with self._lock:
-            app = self._app(name)
+            app = self._app(key)
             if app is None:
                 return None
+            key = config.app_key(app)
             self._procs = osdeps.list_processes()
-            running = self._is_running(app, self.apps.setdefault(name, AppState()))
+            running = self._is_running(app, self.apps.setdefault(key, AppState()))
         if running:
-            self.force_close(name)
+            self.force_close(key)
             return "closed"
-        return self.launch_now(name)
+        return self.launch_now(key)
 
-    def restart(self, name):
+    def restart(self, key):
         """The ⟳ button: close an app and start it again once it is gone.
 
         Waits in the background; returns False if the app is not in the saved config.
         """
         with self._lock:
-            app = self._app(name)
+            app = self._app(key)
             if app is None:
                 return False
-            st = self.apps.setdefault(name, AppState())
+            key, name = config.app_key(app), app["name"]
+            st = self.apps.setdefault(key, AppState())
             self._procs = osdeps.list_processes()
             pids = self._terminate_now(app, st)
             child = st.popen
@@ -256,12 +288,13 @@ class Engine:
             self._procs = [p for p in self._procs if p.pid not in pids]
         log.info("Restarting %s (%d process(es))", name, len(pids))
         self._notify(t("app_restarting", app=name))
-        thread = threading.Thread(target=self._start_when_gone, args=(name, pids, child), daemon=True)
+        thread = threading.Thread(target=self._start_when_gone, args=(key, name, pids, child),
+                                  daemon=True)
         thread.start()
         self._emit()
         return True
 
-    def _start_when_gone(self, name, pids, child):
+    def _start_when_gone(self, key, name, pids, child):
         def gone():
             if child is not None:
                 child.poll()  # reap our own child, or its zombie still looks "running"
@@ -277,7 +310,7 @@ class Engine:
                     break
                 time.sleep(0.2)
         time.sleep(0.5)  # let a killed program release its sockets/locks
-        result = self.launch_now(name)
+        result = self.launch_now(key)
         if result in ("missing", "failed"):
             self._notify(t("app_" + result, app=name))
 
@@ -319,8 +352,16 @@ class Engine:
         self.cfg = config.load(self.config_path)
         log.info("Config reloaded")
 
-    def _app(self, name):
-        return next((a for a in self.cfg["apps"] if a["name"] == name), None)
+    def _app(self, key):
+        """By config.app_key; a plain name also finds a runtime-specific entry (the one
+        for the running runtime first), for callers that only know names."""
+        apps = self.cfg["apps"]
+        found = next((a for a in apps if config.app_key(a) == key), None)
+        if found is None:
+            named = [a for a in apps if a["name"] == key]
+            found = next((a for a in named if a["runtime"] == self.runtime), None) \
+                or (named[0] if named else None)
+        return found
 
     def _kill_leftovers(self, name, pids):
         for pid in pids:
@@ -352,10 +393,10 @@ class Engine:
             for app in self.cfg["apps"]:
                 self._update_app(app, now)
             # Forget apps removed from the config.
-            names = {a["name"] for a in self.cfg["apps"]}
-            for name in list(self.apps):
-                if name not in names:
-                    del self.apps[name]
+            keys = {config.app_key(a) for a in self.cfg["apps"]}
+            for key in list(self.apps):
+                if key not in keys:
+                    del self.apps[key]
 
     def _check_compositor_restart(self):
         """A new vrcompositor process appeared while an old one existed before (or the old
@@ -369,15 +410,15 @@ class Engine:
         if not restarted or self.cfg["paused"]:
             return
         for app in self.cfg["apps"]:
-            st = self.apps.get(app["name"])
+            st = self.apps.get(config.app_key(app))
             if not app["restart_with_compositor"] or st is None or st.suppressed:
                 continue
             if self._is_running(app, st):
                 log.warning("%s: SteamVR compositor restarted, restarting it too", app["name"])
-                self.restart(app["name"])
+                self.restart(config.app_key(app))
 
     def _update_app(self, app, now):
-        st = self.apps.setdefault(app["name"], AppState())
+        st = self.apps.setdefault(config.app_key(app), AppState())
         if self.cfg["paused"]:
             # Stop countdowns, but don't treat it as "VR closed" (no close_on_exit).
             if st.phase == PENDING:
