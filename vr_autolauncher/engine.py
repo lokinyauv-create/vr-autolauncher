@@ -24,6 +24,7 @@ IDLE, PENDING, DONE = "idle", "pending", "done"
 KEEP_ALIVE_GRACE = 20   # seconds a fresh launch gets to show up as a process
 KEEP_ALIVE_MAX = 5      # restarts per trigger window, so a broken app can't loop forever
 FORCE_KILL_DELAY = 3    # seconds a force-closed app gets to obey SIGTERM before SIGKILL
+MONADO_PROCESS = "monado-service"  # Monado runtime (OpenXR), used instead of SteamVR
 
 
 def _matches(proc, patterns):
@@ -62,6 +63,7 @@ class Engine:
         self._inhibitor = osdeps.IdleInhibitor()
         self._children = []  # Popen objects to reap
         self._compositor_pids = set()
+        self.runtime = None  # "steamvr", "monado" or None (no VR running)
 
     # --- public API (thread-safe) -------------------------------------------
 
@@ -315,6 +317,8 @@ class Engine:
                 log.warning("%s: pid %d ignored SIGTERM, killed", name, pid)
 
     def _wanted(self, app):
+        if app["runtime"] != "any" and app["runtime"] != self.runtime:
+            return False
         check = any if app["trigger"] == "any" else all
         return app["enabled"] and bool(app["when"]) and check(p in self._names_up for p in app["when"])
 
@@ -330,6 +334,14 @@ class Engine:
 
             self._procs = osdeps.list_processes()
             self._names_up = set().union(*(p.names for p in self._procs)) if self._procs else set()
+            # Monado stands in for SteamVR: its service is both the server and the compositor.
+            if MONADO_PROCESS in self._names_up and "vrserver" not in self._names_up:
+                self.runtime = "monado"
+                self._names_up |= {"vrserver", "vrcompositor"}
+            elif "vrserver" in self._names_up:
+                self.runtime = "steamvr"
+            else:
+                self.runtime = None
 
             self._update_session()
             self._check_compositor_restart()

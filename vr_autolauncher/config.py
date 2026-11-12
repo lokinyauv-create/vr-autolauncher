@@ -41,6 +41,11 @@ APP_DEFAULTS = {
     "restart_with_compositor": False,
     # Extra environment variables for the launched program.
     "env": {},
+    # Which VR runtime the app is for: "any", "steamvr" or "monado".
+    # Under Monado, "vrserver"/"vrcompositor" in "when" are satisfied by monado-service,
+    # so existing entries keep working; SteamVR-only tools (drivers, OVR Advanced
+    # Settings) set "steamvr" and are skipped there.
+    "runtime": "any",
 }
 
 # Shortcuts shown in the settings window.
@@ -152,6 +157,7 @@ def normalize_app(raw):
     app["close_delay"] = max(0.0, float(app["close_delay"]))
     app["restart_with_compositor"] = bool(app["restart_with_compositor"])
     app["env"] = {str(k): str(v) for k, v in dict(app["env"] or {}).items()}
+    app["runtime"] = app["runtime"] if app["runtime"] in ("steamvr", "monado") else "any"
     return app
 
 
