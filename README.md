@@ -6,7 +6,7 @@
 > **Українською:** код і опис згенерував ШІ (Claude) на прохання **Lokinya**. Інтерфейс програми є і українською.
 
 
-A tray app for **Linux and Windows** that watches for SteamVR (and VRChat) and
+A tray app for **Linux and Windows** that watches for SteamVR (or [Monado](#monado-and-the-steamvr--monado-switch) on Linux, and VRChat) and
 automatically starts your VR companion apps once they're up — with a countdown
 in the tray, no duplicates, and optional clean-up when VR closes.
 
@@ -113,6 +113,32 @@ Linux notes:
 - Process names are matched against the process name, `argv[0]` and the executable path
   (never the arguments), so a script that merely mentions `wayvr` doesn't count as WayVR.
 
+## Monado and the SteamVR / Monado switch
+
+*Linux, new in 2.1.0.* [Monado](https://monado.freedesktop.org/) works in place of SteamVR: while `monado-service`
+runs (and SteamVR doesn't), the "SteamVR" conditions count as met, so your programs start the same way.
+
+- Each program has a **Works in** setting: SteamVR only, Monado only, or both. *Separate settings for each* makes one
+  copy per VR.
+- The **SteamVR | Monado** buttons at the top of the window show the programs of each VR, and follow the VR that is running.
+- **Really switching VR needs a `vr-mode` command, which is not part of this program.** If a `vr-mode` is in your
+  `PATH`, a click asks first and then runs `vr-mode switch steamvr` or `vr-mode switch monado`. That script has to close
+  VR and Steam, set the OpenVR/OpenXR runtime and start Steam again. Whatever VR is running gets closed.
+- **Without `vr-mode`** the buttons only change which programs you see. Nothing is switched, and the window says so.
+- If your Monado is started by a socket, a flat Proton game can wake it, and your VR programs would start too. To prevent
+  that, name the programs that mean real VR in `config.json`: `"session": {"monado_requires": ["vrchat", "wayvr"]}`.
+  Monado then counts only while one of them runs. Programs started with `--no-vr` don't count.
+
+Tested on one PC (Fedora, Valve Index). Not tested yet: a real VR restart with the new "start again after a short restart" rule.
+
+**Українською.** Monado працює замість SteamVR: поки запущено `monado-service`, твої програми стартують так само. Для
+кожної програми можна вибрати, де вона працює: у SteamVR, у Monado чи в обох. Кнопки **SteamVR | Monado** справді
+перемикають VR лише тоді, коли в `PATH` є команда `vr-mode` (вона не входить у цю програму; вона закриває VR і
+перезапускає Steam). Без неї кнопки тільки показують програми іншого VR, і вікно про це пише. Якщо звичайна гра без VR
+будить Monado, впиши в `config.json` програми, які означають справжній VR:
+`"session": {"monado_requires": ["vrchat", "wayvr"]}`. Перевірено на одному ПК; правило повторного запуску після
+короткого перезапуску VR наживо ще не перевірено.
+
 ## Windows
 
 Same settings window, tray icon and features as on Linux. Needs
@@ -190,9 +216,12 @@ prefer editing JSON.
 | `close_on_exit` | Terminate the app when the `when` processes go away (only if we started it). |
 | `keep_alive` | Start it again if it exits while the trigger is still up (max 5 restarts). |
 | `restart_with_compositor` | Restart it when SteamVR's compositor restarts (e.g. after a compositor crash) while SteamVR itself keeps running. Overlays such as WayVR otherwise keep sending textures from the dead compositor, which SteamVR can't import and can crash on again. On by default for WayVR. |
+| `runtime` | `"any"` (default), `"steamvr"` or `"monado"`: the VR this entry is for. |
+| `close_delay` | Seconds to wait before closing, in case the `when` processes come back. |
 | `env` | Extra environment variables, e.g. `{"APPIMAGE_EXTRACT_AND_RUN": "1"}` (not for `steam://` links). |
 | `paused` (top level) | Don't launch anything for now; the tray has a toggle for it. |
 | `session.processes` | What counts as "in VR" for the session actions (default: `vrserver`). |
+| `session.monado_requires` | Linux, Monado: programs of which at least one must run for Monado to count as VR (default: none needed). |
 | `session.inhibit_idle` | Keep the screen from blanking/locking and the PC from suspending (Linux). |
 | `session.pause_processes` | Processes to freeze during the session and resume afterwards (Linux). |
 | `session.on_start` / `on_stop` | Shell commands run when the session starts/ends. |

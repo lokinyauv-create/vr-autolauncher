@@ -28,10 +28,22 @@ FORCE_KILL_DELAY = 3    # seconds a force-closed app gets to obey SIGTERM before
 MONADO_PROCESS = "monado-service"  # Monado runtime (OpenXR), used instead of SteamVR
 
 
-# monado-service is socket-activated, so any Proton game that loads xrizer (OpenVR -> OpenXR)
-# wakes it, even a flat game like RoboCop. Monado therefore counts as "VR running" only while
-# a real VR program is up too. Overridable in the config: session.monado_requires.
-MONADO_REQUIRES = ("vrchat",)
+# By default a running monado-service is a VR session. It may be socket-activated though, and then
+# any Proton game that loads xrizer (OpenVR -> OpenXR) wakes it, even a flat one. The config can
+# name VR programs, one of which has to run too: session.monado_requires, e.g. ["vrchat", "wayvr"].
+MONADO_REQUIRES = ()
+
+
+def monado_requires(cfg):
+    """Process names from session.monado_requires, normalized like every other process name."""
+    value = (cfg.get("session") or {}).get("monado_requires") or MONADO_REQUIRES
+    return tuple(osdeps.normalize_name(n) for n in ([value] if isinstance(value, str) else value))
+
+
+def process_names(procs):
+    """(all process names, the names of processes not started with --no-vr)"""
+    return (set().union(*(p.names for p in procs)),
+            set().union(*(p.names for p in procs if not p.no_vr)))
 
 
 def detect_runtime(names, requires=MONADO_REQUIRES, vr_names=None):
@@ -395,9 +407,8 @@ class Engine:
             self._reload()
 
             self._procs = osdeps.list_processes()
-            self._names_up = set().union(*(p.names for p in self._procs)) if self._procs else set()
-            vr_names = set().union(*(p.names for p in self._procs if not p.no_vr)) if self._procs else set()
-            self.runtime, self._names_up = detect_runtime(self._names_up, tuple((self.cfg.get("session") or {}).get("monado_requires") or MONADO_REQUIRES), vr_names)
+            names, vr_names = process_names(self._procs)
+            self.runtime, self._names_up = detect_runtime(names, monado_requires(self.cfg), vr_names)
 
             self._update_session()
             self._check_compositor_restart()

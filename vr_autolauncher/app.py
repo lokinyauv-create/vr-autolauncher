@@ -28,8 +28,8 @@ def print_status(config_path):
     """--status: what the watcher would see right now."""
     cfg = config.load(config_path)
     procs = osdeps.list_processes()
-    names = set().union(*(p.names for p in procs)) if procs else set()
-    runtime, names = engine.detect_runtime(names)
+    names, vr_names = engine.process_names(procs)
+    runtime, names = engine.detect_runtime(names, engine.monado_requires(cfg), vr_names)
 
     def mark(ok):
         return "✓" if ok else "·"

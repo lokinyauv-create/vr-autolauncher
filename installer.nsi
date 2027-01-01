@@ -11,7 +11,7 @@
 ; For a plain copy of the sources instead, use windows\install.ps1.
 
 !define APP_NAME "VR Auto Launcher"
-!define APP_VERSION "2.0.0"
+!define APP_VERSION "2.1.0"
 !define APP_EXE "VRAutoLauncher.exe"
 !define INSTALL_DIR "$LOCALAPPDATA\VRAutoLauncher"
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VRAutoLauncher"

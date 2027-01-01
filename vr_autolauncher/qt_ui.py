@@ -290,6 +290,7 @@ class SettingsWindow(QWidget):
         self._switching = None  # running `vr-mode switch`
         self._switch_until = 0.0
         self._switch_target = None
+        self._no_switcher = False  # clicked a VR button, but there is no `vr-mode` to switch with
         self._rows = []  # list row -> index into self.data["apps"]
 
         self.tabs = QTabWidget()
@@ -443,7 +444,7 @@ class SettingsWindow(QWidget):
             button = QPushButton(config.RUNTIME_LABELS[runtime])
             button.setCheckable(True)
             button.setMinimumWidth(120)
-            button.setToolTip(t("rt_tip"))
+            button.setToolTip(t("rt_tip" if shutil.which("vr-mode") else "rt_tip_view"))
             button.setStyleSheet(
                 "QPushButton { padding: 6px 16px; font-weight: bold; }"
                 "QPushButton:checked { background: %s; color: white; border-radius: 4px; }"
@@ -466,6 +467,7 @@ class SettingsWindow(QWidget):
         mode, starts Steam again). Without vr-mode it only changes which settings are shown."""
         script = shutil.which("vr-mode")
         current = self.engine.shown_runtime()
+        self._no_switcher = not script
         if not script:
             self._set_view(runtime)
             return
@@ -524,7 +526,8 @@ class SettingsWindow(QWidget):
             text = html.escape(t("rt_ready", rt=label))
         if self._view != shown:
             text += "   <span style='color: #f39c12;'>· %s</span>" % html.escape(
-                t("rt_viewing_other", rt=config.RUNTIME_LABELS[self._view]))
+                t("rt_viewing_other", rt=config.RUNTIME_LABELS[self._view])
+                + (" · " + t("rt_no_switcher") if self._no_switcher else ""))
         if text != self.rt_status.text():
             self.rt_status.setText(text)
 
