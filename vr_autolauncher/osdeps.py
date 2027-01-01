@@ -132,14 +132,15 @@ def hide_console():
 # --- Processes ---------------------------------------------------------------
 
 class Proc:
-    __slots__ = ("pid", "names", "path")
+    __slots__ = ("pid", "names", "path", "no_vr")
 
-    def __init__(self, pid, names, path):
+    def __init__(self, pid, names, path, no_vr=False):
         self.pid = pid
         self.names = names  # normalized short names, e.g. {"vrchat"}
         # Lowercased argv[0] + executable path. Arguments are deliberately left
         # out: a shell script or editor mentioning "wayvr" must not count as WayVR.
         self.path = path
+        self.no_vr = no_vr  # started with --no-vr (desktop mode)
 
 
 def normalize_name(name):
@@ -165,7 +166,9 @@ def _list_processes_linux():
             with open("/proc/%s/comm" % entry, "rb") as f:
                 comm = f.read().decode("utf-8", "replace").strip()
             with open("/proc/%s/cmdline" % entry, "rb") as f:
-                argv0 = f.read().split(b"\0", 1)[0].decode("utf-8", "replace")
+                raw = f.read()
+            argv0 = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+            no_vr = b"--no-vr" in raw.lower()
         except OSError:
             continue  # exited meanwhile, or not ours to read
         # Chromium/Electron rewrite argv into one space-separated string.
@@ -180,7 +183,7 @@ def _list_processes_linux():
         for path in (argv0, exe):
             if path:
                 names.add(normalize_name(path))
-        procs.append(Proc(int(entry), names, (argv0 + " " + exe).lower()))
+        procs.append(Proc(int(entry), names, (argv0 + " " + exe).lower(), no_vr))
     return procs
 
 

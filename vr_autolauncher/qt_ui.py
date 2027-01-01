@@ -9,6 +9,9 @@ import html
 import logging
 import os
 import shlex
+import shutil
+import subprocess
+import time
 import stat
 
 from PySide6.QtCore import Qt, QTimer
@@ -284,6 +287,9 @@ class SettingsWindow(QWidget):
         # starts; the switch at the top lets her look at the other one.
         self._view = engine.shown_runtime()
         self._last_runtime = engine.runtime
+        self._switching = None  # running `vr-mode switch`
+        self._switch_until = 0.0
+        self._switch_target = None
         self._rows = []  # list row -> index into self.data["apps"]
 
         self.tabs = QTabWidget()
@@ -442,12 +448,51 @@ class SettingsWindow(QWidget):
                 "QPushButton { padding: 6px 16px; font-weight: bold; }"
                 "QPushButton:checked { background: %s; color: white; border-radius: 4px; }"
                 % RT_COLORS[runtime])
-            button.clicked.connect(lambda _=False, r=runtime: self._set_view(r))
+            button.clicked.connect(lambda _=False, r=runtime: self._on_runtime_clicked(r))
             self.rt_group.addButton(button)
             self.rt_buttons[runtime] = button
         self.rt_status = QLabel("")
         label = QLabel("<b>%s</b>" % t("rt_label"))
         return _row(label, self.rt_buttons["steamvr"], self.rt_buttons["monado"], self.rt_status, None)
+
+    SWITCH_COOLDOWN = 30  # seconds after the switch script ends: Steam is still starting
+
+    def _switch_locked(self):
+        """True while a switch runs or Steam is still coming back up after it."""
+        return self._switching is not None or time.monotonic() < self._switch_until
+
+    def _on_runtime_clicked(self, runtime):
+        """Click = really switch the VR (vr-mode switch: closes VR + Steam by force, sets the
+        mode, starts Steam again). Without vr-mode it only changes which settings are shown."""
+        script = shutil.which("vr-mode")
+        current = self.engine.shown_runtime()
+        if not script:
+            self._set_view(runtime)
+            return
+        if self._switch_locked():
+            self._set_view(self._switch_target or current)
+            QMessageBox.information(self, APP_NAME, t("rt_wait_body", rt=config.RUNTIME_LABELS[
+                self._switch_target or current]))
+            return
+        if runtime == current:
+            self._set_view(runtime)
+            return
+        self._set_view(current)  # the button stays on the current VR unless she confirms
+        body = t("rt_switch_body", old=config.RUNTIME_LABELS[current], new=config.RUNTIME_LABELS[runtime])
+        if self.engine.runtime:
+            body += "\n\n" + t("rt_switch_running")
+        box = QMessageBox(QMessageBox.Question, t("rt_switch_title"), body, parent=self)
+        yes = box.addButton(t("rt_switch_yes", rt=config.RUNTIME_LABELS[runtime]), QMessageBox.AcceptRole)
+        box.addButton(t("cancel"), QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not yes:
+            return
+        self._switch_target = runtime
+        self._switching = subprocess.Popen([script, "switch", runtime], stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           start_new_session=True)
+        self._set_view(runtime)
+        self.rt_status.setText(html.escape(t("rt_switching", rt=config.RUNTIME_LABELS[runtime])))
 
     def _set_view(self, runtime):
         if runtime not in config.RUNTIMES:
@@ -464,6 +509,12 @@ class SettingsWindow(QWidget):
             self.f_trigger.setItemText(i, _preset_text(key, self._view))
 
     def _update_runtime_status(self):
+        if self._switch_locked():
+            wait = t("rt_switching", rt=config.RUNTIME_LABELS[self._switch_target]) if self._switching is not None \
+                else t("rt_steam_starting")
+            if self.rt_status.text() != html.escape(wait):
+                self.rt_status.setText(html.escape(wait))
+            return
         running = self.engine.runtime
         shown = running or self.engine.shown_runtime()
         label = config.RUNTIME_LABELS.get(shown, shown)
@@ -1075,6 +1126,9 @@ class SettingsWindow(QWidget):
     # --- live status / closing -------------------------------------------------------
 
     def _tick(self):
+        if self._switching is not None and self._switching.poll() is not None:
+            self._switching = None
+            self._switch_until = time.monotonic() + self.SWITCH_COOLDOWN
         names, _session_up = self.engine.snapshot()
         parts = ["%s %s %s" % ("●" if proc in names else "○", label,
                                t("st_running") if proc in names else t("st_not_running"))

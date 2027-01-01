@@ -22,16 +22,25 @@ ST_CLOSED = "closed"
 IDLE, PENDING, DONE = "idle", "pending", "done"
 
 KEEP_ALIVE_GRACE = 20   # seconds a fresh launch gets to show up as a process
+RETURN_WINDOW = 90      # seconds after VR came back in which an app that was just quitting is started again
 KEEP_ALIVE_MAX = 5      # restarts per trigger window, so a broken app can't loop forever
 FORCE_KILL_DELAY = 3    # seconds a force-closed app gets to obey SIGTERM before SIGKILL
 MONADO_PROCESS = "monado-service"  # Monado runtime (OpenXR), used instead of SteamVR
 
 
-def detect_runtime(names):
+# monado-service is socket-activated, so any Proton game that loads xrizer (OpenVR -> OpenXR)
+# wakes it, even a flat game like RoboCop. Monado therefore counts as "VR running" only while
+# a real VR program is up too. Overridable in the config: session.monado_requires.
+MONADO_REQUIRES = ("vrchat",)
+
+
+def detect_runtime(names, requires=MONADO_REQUIRES, vr_names=None):
     """Which VR runtime runs ("steamvr", "monado" or None) and the process names to match
     against. Monado stands in for SteamVR: its service is both the server and the compositor,
     so "vrserver"/"vrcompositor" conditions count as met while it runs."""
     if MONADO_PROCESS in names and "vrserver" not in names:
+        if requires and not any(r in (names if vr_names is None else vr_names) for r in requires):
+            return None, names  # Monado woken by a flat game, not a VR session
         return "monado", names | {"vrserver", "vrcompositor"}
     if "vrserver" in names:
         return "steamvr", names
@@ -73,6 +82,7 @@ class AppState:
         self.restarts = 0
         self.popen = None
         self.close_deadline = 0.0   # set while waiting out close_delay
+        self.returned_at = 0.0      # when the trigger came back during that wait
         # Force-closed by the user: stay down (no launch, no keep-alive) until the
         # trigger window ends or the user starts it again.
         self.suppressed = False
@@ -386,7 +396,8 @@ class Engine:
 
             self._procs = osdeps.list_processes()
             self._names_up = set().union(*(p.names for p in self._procs)) if self._procs else set()
-            self.runtime, self._names_up = detect_runtime(self._names_up)
+            vr_names = set().union(*(p.names for p in self._procs if not p.no_vr)) if self._procs else set()
+            self.runtime, self._names_up = detect_runtime(self._names_up, tuple((self.cfg.get("session") or {}).get("monado_requires") or MONADO_REQUIRES), vr_names)
 
             self._update_session()
             self._check_compositor_restart()
@@ -437,14 +448,26 @@ class Engine:
             if st.phase != IDLE:
                 log.info("%s: conditions gone, reset", app["name"])
             st.phase, st.launched, st.popen, st.restarts = IDLE, False, None, 0
-            st.suppressed, st.close_deadline = False, 0.0
+            st.suppressed, st.close_deadline, st.returned_at = False, 0.0, 0.0
             return
 
         if st.close_deadline:  # trigger came back during the wait
             log.info("%s: conditions are back, not closing", app["name"])
             st.close_deadline = 0.0
+            st.returned_at = now
         if st.suppressed:
             return
+
+        # VR was restarted within close_delay. An app that ends by itself with VR (Base Station
+        # Manager: puts the stations to sleep, then quits with code 0) is gone by now or still on
+        # its way out; for the new session it has to be started again.
+        if st.returned_at:
+            if now - st.returned_at > RETURN_WINDOW:
+                st.returned_at = 0.0
+            elif st.phase == DONE and not self._is_running(app, st):
+                log.info("%s quit while VR was restarting, starting it again", app["name"])
+                st.returned_at = 0.0
+                st.phase, st.launched, st.popen = IDLE, False, None
 
         if st.phase == DONE and app["keep_alive"] and st.launched \
                 and now - st.launched_at > KEEP_ALIVE_GRACE and not self._is_running(app, st):
